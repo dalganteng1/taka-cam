@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,6 +20,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Range
 import android.util.Size
+import android.view.Display
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2Interop
@@ -202,22 +204,19 @@ class ProCameraController(
     }
 
     /**
-     * Live targetRotation sync on Display rotation (Portrait <-> Landscape-Left <-> Landscape-Right).
-     * Never mutates targetRotation while actively recording.
+     * Live targetRotation sync on Display rotation (Upright Portrait <-> Landscape-Left <-> Landscape-Right).
+     * Never adopts ROTATION_180 (upside-down) and never mutates targetRotation while actively recording.
      */
     fun updateTargetRotation(rotation: Int) {
-        if (rotation != Surface.ROTATION_0 &&
-            rotation != Surface.ROTATION_90 &&
-            rotation != Surface.ROTATION_180 &&
-            rotation != Surface.ROTATION_270
-        ) {
-            return
-        }
+        val safeRotation = OrientationPolicy.sanitizeTargetRotation(
+            rotation = rotation,
+            fallback = currentTargetRotation
+        ) ?: return
         if (isRecordingOrStarting()) return
-        currentTargetRotation = rotation
-        previewUseCase?.targetRotation = rotation
-        videoCapture?.targetRotation = rotation
-        imageAnalysisUseCase?.targetRotation = rotation
+        currentTargetRotation = safeRotation
+        previewUseCase?.targetRotation = safeRotation
+        videoCapture?.targetRotation = safeRotation
+        imageAnalysisUseCase?.targetRotation = safeRotation
     }
 
     @SuppressLint("RestrictedApi")
@@ -272,7 +271,14 @@ class ProCameraController(
             supported = probedCaps.supportedQualities
         ).map { it.quality }
         val fpsRangeAndroid = Range(probedCaps.activeFpsRange.min, probedCaps.activeFpsRange.max)
-        val initialRotation = previewView.display?.rotation ?: currentTargetRotation
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val liveDisplayRotation = previewView.display?.rotation
+            ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: currentTargetRotation
+        val initialRotation = OrientationPolicy.sanitizeTargetRotation(
+            rotation = liveDisplayRotation,
+            fallback = currentTargetRotation
+        ) ?: Surface.ROTATION_0
         currentTargetRotation = initialRotation
 
         val previewResolutionSelector = ResolutionSelector.Builder()

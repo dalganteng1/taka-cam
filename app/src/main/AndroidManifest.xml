@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Strictly offline & private: ZERO INTERNET permission -->
+    <!-- Offline camera; INTERNET is used strictly for read-only GitHub Releases update check (zero tracking/analytics) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -32,6 +33,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:resizeableActivity="false"
+            android:screenOrientation="sensor"
             android:theme="@style/Theme.TakaCam">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

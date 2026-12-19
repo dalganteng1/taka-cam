@@ -133,37 +133,40 @@ fun FrameGuideAndGridOverlay(
     gridMode: GridMode,
     modifier: Modifier = Modifier
 ) {
+    if (frameGuideMode == FrameGuideMode.OFF && gridMode == GridMode.OFF) return
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val maxW = constraints.maxWidth.toFloat()
-        val maxH = constraints.maxHeight.toFloat()
+        val maxW = with(density) { maxWidth.toPx() }
+        val maxH = with(density) { maxHeight.toPx() }
+        if (maxW <= 0f || maxH <= 0f) return@BoxWithConstraints
 
-        // Compute active guide bounds
         val targetAspect = frameGuideMode.aspectRatio
-        var guideLeft = 0f
-        var guideTop = 0f
-        var guideW = maxW
-        var guideH = maxH
-
-        if (targetAspect != null && maxW > 0f && maxH > 0f) {
-            val screenAspect = maxW / maxH
-            if (screenAspect > targetAspect) {
-                guideH = maxH
-                guideW = maxH * targetAspect
-                guideLeft = (maxW - guideW) / 2f
-                guideTop = 0f
-            } else {
-                guideW = maxW
-                guideH = maxW / targetAspect
-                guideLeft = 0f
-                guideTop = (maxH - guideH) / 2f
-            }
-        }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
+
+            var guideLeft = 0f
+            var guideTop = 0f
+            var guideW = w
+            var guideH = h
+
+            if (targetAspect != null) {
+                val screenAspect = w / h
+                if (screenAspect > targetAspect) {
+                    guideH = h
+                    guideW = h * targetAspect
+                    guideLeft = (w - guideW) / 2f
+                    guideTop = 0f
+                } else {
+                    guideW = w
+                    guideH = w / targetAspect
+                    guideLeft = 0f
+                    guideTop = (h - guideH) / 2f
+                }
+            }
 
             // 1. Frame Guide (4:3, 9:16, 2.39:1)
             if (targetAspect != null) {
@@ -180,7 +183,7 @@ fun FrameGuideAndGridOverlay(
                     }
                 }
 
-                // Crisp Apple Yellow 4:3 frame lines
+                // Crisp Apple Yellow frame lines
                 val yellowFrame = Color(0xEBFFD60A)
                 drawRect(
                     color = yellowFrame,
@@ -217,18 +220,24 @@ fun FrameGuideAndGridOverlay(
         }
 
         // Crisp yellow frame guide tag positioned cleanly inside top-left corner of the frame
-        if (targetAspect != null && guideW > 60f) {
-            val tagX = (guideLeft + with(density) { 8.dp.toPx() }).roundToInt()
-            val tagY = (guideTop + with(density) { if (guideTop < 48f) 56.dp.toPx() else 8.dp.toPx() }).roundToInt()
-            Text(
-                text = frameGuideMode.badge,
-                style = CinemaType.MicroBadge.copy(
-                    color = Color(0xEBFFD60A),
-                    fontSize = 10.sp,
-                    shadow = CinemaType.SoftShadow
-                ),
-                modifier = Modifier.offset { IntOffset(tagX, tagY) }
-            )
+        if (targetAspect != null) {
+            val screenAspect = maxW / maxH
+            val guideLeft = if (screenAspect > targetAspect) (maxW - maxH * targetAspect) / 2f else 0f
+            val guideTop = if (screenAspect > targetAspect) 0f else (maxH - maxW / targetAspect) / 2f
+            val guideW = if (screenAspect > targetAspect) maxH * targetAspect else maxW
+            if (guideW > 60f) {
+                val tagX = (guideLeft + with(density) { 8.dp.toPx() }).roundToInt()
+                val tagY = (guideTop + with(density) { if (guideTop < 48f) 56.dp.toPx() else 8.dp.toPx() }).roundToInt()
+                Text(
+                    text = frameGuideMode.badge,
+                    style = CinemaType.MicroBadge.copy(
+                        color = Color(0xEBFFD60A),
+                        fontSize = 10.sp,
+                        shadow = CinemaType.SoftShadow
+                    ),
+                    modifier = Modifier.offset { IntOffset(tagX, tagY) }
+                )
+            }
         }
     }
 }

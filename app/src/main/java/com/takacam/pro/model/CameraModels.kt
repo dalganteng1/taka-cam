@@ -72,7 +72,7 @@ enum class FrameGuideMode(val label: String, val badge: String, val aspectRatio:
 
     companion object {
         fun fromName(name: String?): FrameGuideMode =
-            entries.firstOrNull { it.name == name } ?: CRT_4_3
+            entries.firstOrNull { it.name == name } ?: OFF
     }
 }
 
@@ -83,7 +83,7 @@ enum class GridMode(val label: String) {
 
     companion object {
         fun fromName(name: String?): GridMode =
-            entries.firstOrNull { it.name == name } ?: THIRDS
+            entries.firstOrNull { it.name == name } ?: OFF
     }
 }
 
@@ -145,9 +145,9 @@ data class ProCameraSettings(
     val bitrate: VideoBitrate = VideoBitrate.MBPS_20,
     val stabilizationEnabled: Boolean = true,
     val mirrorFrontPreview: Boolean = true,
-    val frameGuideMode: FrameGuideMode = FrameGuideMode.CRT_4_3,
+    val frameGuideMode: FrameGuideMode = FrameGuideMode.OFF,
     val guideMaskOpacity: Float = 0.28f,
-    val gridMode: GridMode = GridMode.THIRDS,
+    val gridMode: GridMode = GridMode.OFF,
     val focusPeakingMode: FocusPeakingMode = FocusPeakingMode.OFF,
     val zebraEnabled: Boolean = false,
     val zebraThresholdPercent: Int = 85,
@@ -156,7 +156,9 @@ data class ProCameraSettings(
     val orientationLock: OrientationLock = OrientationLock.AUTO,
     val defaultLens: LensFacingChoice = LensFacingChoice.REAR,
     val colorProfile: ColorProfile = ColorProfile.STD,
-    val autoBlockNotifications: Boolean = true
+    val autoBlockNotifications: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val dismissedUpdateTag: String = ""
 )
 
 data class LensCapabilities(

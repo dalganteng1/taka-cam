@@ -50,6 +50,8 @@ class SettingsRepository(private val context: Context) {
         val DEFAULT_LENS = stringPreferencesKey("default_lens")
         val COLOR_PROFILE = stringPreferencesKey("color_profile")
         val AUTO_BLOCK_NOTIFICATIONS = booleanPreferencesKey("auto_block_notifications")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
     }
 
     val settingsFlow: Flow<ProCameraSettings> = context.takaCamDataStore.data
@@ -81,7 +83,9 @@ class SettingsRepository(private val context: Context) {
                 orientationLock = OrientationLock.fromName(prefs[Keys.ORIENTATION_LOCK]),
                 defaultLens = LensFacingChoice.fromName(prefs[Keys.DEFAULT_LENS]),
                 colorProfile = ColorProfile.fromName(prefs[Keys.COLOR_PROFILE]),
-                autoBlockNotifications = prefs[Keys.AUTO_BLOCK_NOTIFICATIONS] ?: true
+                autoBlockNotifications = prefs[Keys.AUTO_BLOCK_NOTIFICATIONS] ?: true,
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                dismissedUpdateTag = prefs[Keys.DISMISSED_UPDATE_TAG] ?: ""
             )
         }
 
@@ -154,6 +158,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoBlockNotifications(enabled: Boolean) {
         context.takaCamDataStore.edit { it[Keys.AUTO_BLOCK_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.takaCamDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setDismissedUpdateTag(tag: String) {
+        context.takaCamDataStore.edit { it[Keys.DISMISSED_UPDATE_TAG] = tag }
     }
 
     companion object {

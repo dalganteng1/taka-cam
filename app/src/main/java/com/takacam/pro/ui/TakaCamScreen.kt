@@ -2,9 +2,11 @@ package com.takacam.pro.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -32,10 +34,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,19 +86,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.takacam.pro.BuildConfig
 import com.takacam.pro.camera.ColorProfile
 import com.takacam.pro.camera.ColorTemperatureMath
+import com.takacam.pro.camera.OrientationPolicy
 import com.takacam.pro.camera.ProCameraController
 import com.takacam.pro.camera.ResolutionPolicy
 import com.takacam.pro.camera.ZoomMath
+import com.takacam.pro.data.AppUpdateInfo
 import com.takacam.pro.data.MediaRepository
 import com.takacam.pro.data.SettingsRepository
+import com.takacam.pro.data.UpdateCheckState
+import com.takacam.pro.data.UpdateChecker
 import com.takacam.pro.model.AudioMeterState
 import com.takacam.pro.model.CameraHudState
 import com.takacam.pro.model.FocusPeakingMode
 import com.takacam.pro.model.FrameGuideMode
 import com.takacam.pro.model.GridMode
 import com.takacam.pro.model.LensFacingChoice
+import com.takacam.pro.model.OrientationLock
 import com.takacam.pro.model.ProCameraSettings
 import com.takacam.pro.model.RecordedClip
 import com.takacam.pro.model.ScrubDrawerTab
@@ -144,6 +157,39 @@ fun TakaCamScreen(
     var showSettings by remember { mutableStateOf(false) }
     var dndBannerDismissed by remember { mutableStateOf(false) }
     var mediaState by remember { mutableStateOf<MediaOverlayState>(MediaOverlayState.Closed) }
+
+    // GitHub Releases Update Notifier state
+    var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var autoUpdateCheckedOnce by remember { mutableStateOf(false) }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun triggerManualUpdateCheck() {
+        scope.launch {
+            updateCheckState = UpdateCheckState.Checking
+            updateCheckState = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+        }
+    }
+
+    LaunchedEffect(settings.autoCheckUpdates) {
+        if (settings.autoCheckUpdates && !autoUpdateCheckedOnce) {
+            autoUpdateCheckedOnce = true
+            delay(1500L)
+            val result = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+            // Keep silent on startup if offline; only surface UpToDate or UpdateAvailable
+            if (result is UpdateCheckState.UpdateAvailable || result is UpdateCheckState.UpToDate) {
+                updateCheckState = result
+            }
+        }
+    }
 
     var clips by remember { mutableStateOf<List<RecordedClip>>(emptyList()) }
     var latestClipThumb by remember { mutableStateOf<Bitmap?>(null) }
@@ -202,10 +248,23 @@ fun TakaCamScreen(
         }
     }
 
-    // Sync targetRotation live on DisplayManager changes + OrientationEventListener (90° hysteresis)
+    val latestHudState by rememberUpdatedState(hudState)
+    val latestSettings by rememberUpdatedState(settings)
+    val displayManager = remember(context) {
+        context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    }
+    var displayRotation by remember {
+        mutableIntStateOf(
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        )
+    }
+
+    // Sync targetRotation & live displayRotation on DisplayManager changes + OrientationEventListener.
+    // Strictly ignores 180° Reverse Portrait and guards against ROMs that force ROTATION_180 so the
+    // shutter button stays anchored to the physical bottom (USB-C) edge of the phone in every orientation.
     DisposableEffect(context, previewView) {
-        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val mainHandler = Handler(Looper.getMainLooper())
+        val hostActivity = context as? Activity
 
         fun readCurrentDisplayRotation(): Int {
             return previewView.display?.rotation
@@ -213,7 +272,21 @@ fun TakaCamScreen(
                 ?: Surface.ROTATION_0
         }
 
-        controller.updateTargetRotation(readCurrentDisplayRotation())
+        fun enforceNoUpsideDown(rotation: Int) {
+            val act = hostActivity ?: return
+            if (latestHudState.isRecording || latestHudState.isRecordingStarting) return
+            if (rotation == Surface.ROTATION_180 &&
+                latestSettings.orientationLock != OrientationLock.LANDSCAPE &&
+                act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            ) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        }
+
+        val initialRot = readCurrentDisplayRotation()
+        displayRotation = initialRot
+        enforceNoUpsideDown(initialRot)
+        controller.updateTargetRotation(initialRot)
 
         val displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
@@ -221,7 +294,10 @@ fun TakaCamScreen(
             override fun onDisplayChanged(displayId: Int) {
                 val targetId = previewView.display?.displayId ?: Display.DEFAULT_DISPLAY
                 if (displayId == targetId) {
-                    controller.updateTargetRotation(readCurrentDisplayRotation())
+                    val currentRot = readCurrentDisplayRotation()
+                    displayRotation = currentRot
+                    enforceNoUpsideDown(currentRot)
+                    controller.updateTargetRotation(currentRot)
                 }
             }
         }
@@ -230,18 +306,30 @@ fun TakaCamScreen(
         var lastSensorBucket = -1
         val orientationListener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
-                if (orientation == ORIENTATION_UNKNOWN) return
-                // 90° buckets with ±25° hysteresis deadzone to prevent chatter near 45° diagonals
-                val bucket = when {
-                    orientation >= 340 || orientation <= 20 -> 0
-                    orientation in 70..110 -> 1
-                    orientation in 160..200 -> 2
-                    orientation in 250..290 -> 3
-                    else -> return
-                }
+                // Only accept Upright Portrait (0°), Landscape Right (90°), Landscape Left (270°).
+                // Upside-down 180° (160..200°) and diagonal deadzones return null and are ignored.
+                val bucket = OrientationPolicy.resolveSafeSensorBucket(orientation) ?: return
                 if (bucket != lastSensorBucket) {
                     lastSensorBucket = bucket
-                    controller.updateTargetRotation(readCurrentDisplayRotation())
+                    val act = hostActivity
+                    if (act != null &&
+                        !latestHudState.isRecording &&
+                        !latestHudState.isRecordingStarting &&
+                        latestSettings.orientationLock == OrientationLock.AUTO &&
+                        act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                    ) {
+                        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                    }
+                    val currentRot = readCurrentDisplayRotation()
+                    displayRotation = currentRot
+                    controller.updateTargetRotation(currentRot)
+                    // Secondary sync after display rotation animation settles (handles 90° <-> 270° flips reliably)
+                    mainHandler.postDelayed({
+                        val settledRot = readCurrentDisplayRotation()
+                        displayRotation = settledRot
+                        enforceNoUpsideDown(settledRot)
+                        controller.updateTargetRotation(settledRot)
+                    }, 180L)
                 }
             }
         }
@@ -310,7 +398,6 @@ fun TakaCamScreen(
 
     val overlayMirrorHorizontal =
         hudState.activeLens == LensFacingChoice.FRONT && settings.mirrorFrontPreview
-    val latestHudState by rememberUpdatedState(hudState)
     val latestNeedsUnmirroredFront by rememberUpdatedState(needsUnmirroredFrontPreview)
 
     BoxWithConstraints(
@@ -320,14 +407,15 @@ fun TakaCamScreen(
     ) {
         // Drive layout orientation strictly from live BoxWithConstraints dimensions (never stale Configuration!)
         val isLandscape = maxWidth > maxHeight
+        val shutterOnLeftEdge = OrientationPolicy.isShutterOnLeftEdgeInLandscape(displayRotation)
 
         // Sync display targetRotation on orientation flip ONLY when idle (ZERO churn during recording!)
         LaunchedEffect(isLandscape) {
+            val rot = previewView.display?.rotation
+                ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                ?: Surface.ROTATION_0
+            displayRotation = rot
             if (!latestHudState.isRecording && !latestHudState.isRecordingStarting) {
-                val rot = previewView.display?.rotation
-                    ?: (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
-                        ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                    ?: Surface.ROTATION_0
                 controller.updateTargetRotation(rot)
             }
         }
@@ -443,6 +531,7 @@ fun TakaCamScreen(
         if (!isMediaOverlayOpen) {
             if (isLandscape) {
                 LandscapeAppleGlassHud(
+                    shutterOnLeftEdge = shutterOnLeftEdge,
                     hudState = hudState,
                     settings = settings,
                     histogram = telemetry.histogram,
@@ -628,8 +717,17 @@ fun TakaCamScreen(
             }
         }
 
-        // 8. Transient Floating Glass Status Toast OR Compact First-Run DND Access Pill
+        // 8. Transient Floating Glass Status Toast, Update Notifier Pill, OR First-Run DND Access Pill
         val activeNotice = hudState.statusNotice
+        val availableUpdate = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.info
+        val showUpdatePill = availableUpdate != null &&
+            availableUpdate.tagName != settings.dismissedUpdateTag &&
+            !showUpdateDialog &&
+            !isMediaOverlayOpen &&
+            !showSettings &&
+            !hudState.isRecording &&
+            !hudState.isRecordingStarting
+
         if (activeNotice != null && !isMediaOverlayOpen) {
             Box(
                 modifier = Modifier
@@ -646,6 +744,19 @@ fun TakaCamScreen(
                     )
                 )
             }
+        } else if (showUpdatePill) {
+            val updateInfo = availableUpdate!!
+            UpdateAvailablePill(
+                info = updateInfo,
+                onOpenDetails = { showUpdateDialog = true },
+                onDownload = { openExternalUrl(updateInfo.downloadUrl) },
+                onDismiss = {
+                    scope.launch { settingsRepository.setDismissedUpdateTag(updateInfo.tagName) }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isLandscape) 56.dp else 138.dp)
+            )
         } else if (
             settings.autoBlockNotifications &&
             !hasDndPolicyAccess &&
@@ -705,7 +816,33 @@ fun TakaCamScreen(
                     scope.launch { settingsRepository.setAutoBlockNotifications(enabled) }
                 },
                 onOpenDndSettings = onOpenDndSettings,
+                updateCheckState = updateCheckState,
+                onSetAutoCheckUpdates = { enabled ->
+                    scope.launch { settingsRepository.setAutoCheckUpdates(enabled) }
+                },
+                onCheckUpdateNow = { triggerManualUpdateCheck() },
+                onDownloadUpdate = { info -> openExternalUrl(info.downloadUrl) },
                 onDismiss = { showSettings = false }
+            )
+        }
+
+        // 9b. Apple Glass Update Available Detail Modal
+        if (showUpdateDialog && availableUpdate != null && !isMediaOverlayOpen) {
+            UpdateAvailableModal(
+                info = availableUpdate,
+                onDownloadApk = {
+                    showUpdateDialog = false
+                    openExternalUrl(availableUpdate.downloadUrl)
+                },
+                onOpenReleasePage = {
+                    showUpdateDialog = false
+                    openExternalUrl(availableUpdate.releasePageUrl)
+                },
+                onDismissForVersion = {
+                    showUpdateDialog = false
+                    scope.launch { settingsRepository.setDismissedUpdateTag(availableUpdate.tagName) }
+                },
+                onClose = { showUpdateDialog = false }
             )
         }
 
@@ -759,6 +896,232 @@ private fun RootCameraPreviewSurface(
                 Modifier.fillMaxSize()
             }
         )
+    }
+}
+
+@Composable
+private fun UpdateAvailablePill(
+    info: AppUpdateInfo,
+    onOpenDetails: () -> Unit,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .appleGlass(shape = CircleShape, fillColor = Color(0x88121216), borderBrush = YellowGlassBorderBrush)
+            .clickable(onClick = onOpenDetails)
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.SystemUpdate,
+            contentDescription = null,
+            tint = CinemaColors.AppleYellow,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = "Update ${info.tagName} tersedia",
+            style = CinemaType.MicroBadge.copy(
+                fontSize = 10.5.sp,
+                color = Color.White.copy(alpha = 0.96f)
+            )
+        )
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(CinemaColors.AppleYellowDim)
+                .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.85f), CircleShape)
+                .clickable(onClick = onDownload)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Download",
+                style = CinemaType.MicroBadge.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaColors.AppleYellow
+                )
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Tutup",
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableModal(
+    info: AppUpdateInfo,
+    onDownloadApk: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onDismissForVersion: () -> Unit,
+    onClose: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CinemaColors.ModalBackdrop)
+            .clickable(onClick = onClose)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 380.dp)
+                .fillMaxWidth()
+                .appleGlass(
+                    shape = cardShape,
+                    fillColor = CinemaColors.ModalSurface,
+                    borderBrush = YellowGlassBorderBrush
+                )
+                .clickable(enabled = false, onClick = {})
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = CinemaColors.AppleYellow,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Update Tersedia",
+                        style = CinemaType.HudValue.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CinemaColors.AppleYellow
+                        )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .appleGlass(shape = CircleShape)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Tutup",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Taka Cam v${BuildConfig.VERSION_NAME} → ${info.tagName}",
+                style = CinemaType.HudValue.copy(
+                    fontSize = 13.sp,
+                    color = Color.White
+                )
+            )
+
+            if (info.releaseNotes.isNotBlank()) {
+                Text(
+                    text = info.releaseNotes,
+                    style = CinemaType.HudSubValue.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                )
+            } else {
+                Text(
+                    text = "Versi terbaru Taka Cam sudah dirilis di GitHub. Download APK untuk mendapatkan fitur & perbaikan terbaru.",
+                    style = CinemaType.HudSubValue.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(CinemaColors.AppleYellowDim)
+                        .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.88f), CircleShape)
+                        .clickable(onClick = onDownloadApk)
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Download APK",
+                        style = CinemaType.MicroBadge.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CinemaColors.AppleYellow
+                        )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(CinemaColors.PanelElevated.copy(alpha = 0.72f))
+                        .border(0.75.dp, CinemaColors.Hairline, CircleShape)
+                        .clickable(onClick = onOpenReleasePage)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "GitHub",
+                        style = CinemaType.MicroBadge.copy(
+                            fontSize = 11.sp,
+                            color = Color.White
+                        )
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismissForVersion)
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Nanti saja (sembunyikan untuk ${info.tagName})",
+                    style = CinemaType.HudSubValue.copy(
+                        fontSize = 10.5.sp,
+                        color = CinemaColors.TextMuted
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -825,6 +1188,7 @@ private fun DndPermissionPromptPill(
 
 @Composable
 private fun LandscapeAppleGlassHud(
+    shutterOnLeftEdge: Boolean,
     hudState: CameraHudState,
     settings: ProCameraSettings,
     histogram: FloatArray,
@@ -856,12 +1220,16 @@ private fun LandscapeAppleGlassHud(
     val zoomMax = ZoomMath.effectiveMaxZoom(zoomMin, hudState.capabilities.maxZoomRatio)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // TOP FLOATING TRANSLUCENT CAPSULES (Clear 88.dp right margin so ZERO overlap with right rail!)
+        // TOP FLOATING TRANSLUCENT CAPSULES (Clear 88.dp shutter rail margin on whichever edge holds USB-C bottom!)
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 88.dp, top = 12.dp),
+                .padding(
+                    start = if (shutterOnLeftEdge) 88.dp else 14.dp,
+                    end = if (shutterOnLeftEdge) 14.dp else 88.dp,
+                    top = 12.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -889,7 +1257,7 @@ private fun LandscapeAppleGlassHud(
             )
         }
 
-        // LEFT VERTICAL GLASS CAPSULE (4:3, Grid, Peak, Zeb — NO inner pill background when active!)
+        // VERTICAL GLASS TOOL CAPSULE (Always opposite the shutter rail — earpiece/top side of phone)
         ToolCapsule(
             vertical = true,
             is43Active = settings.frameGuideMode == FrameGuideMode.CRT_4_3,
@@ -901,15 +1269,21 @@ private fun LandscapeAppleGlassHud(
             onCyclePeaking = onCyclePeaking,
             onToggleZebra = onToggleZebra,
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 14.dp)
+                .align(if (shutterOnLeftEdge) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(
+                    start = if (shutterOnLeftEdge) 0.dp else 14.dp,
+                    end = if (shutterOnLeftEdge) 14.dp else 0.dp
+                )
         )
 
-        // RIGHT FLOATING CONTROLS — 5 perfectly spaced Apple elements
+        // FLOATING SHUTTER RAIL — Permanently anchored to physical bottom (USB-C) edge of the phone!
         Column(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 14.dp),
+                .align(if (shutterOnLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(
+                    start = if (shutterOnLeftEdge) 14.dp else 0.dp,
+                    end = if (shutterOnLeftEdge) 0.dp else 14.dp
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -934,7 +1308,7 @@ private fun LandscapeAppleGlassHud(
             SettingsGlassButton(onClick = onOpenSettings)
         }
 
-        // ICONIC APPLE CAMERA FLOATING ZOOM BADGE (cleanly to the left of REC, clear of 4:3 center face)
+        // ICONIC APPLE CAMERA FLOATING ZOOM BADGE (cleanly beside REC, clear of 4:3 center face)
         ZoomGlassBadge(
             zoomRatio = hudState.currentZoomRatio,
             minZoom = zoomMin,
@@ -944,8 +1318,11 @@ private fun LandscapeAppleGlassHud(
             onTap = { onToggleRuler(ScrubDrawerTab.ZOOM) },
             onDirectZoomRatio = onDirectZoomRatio,
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 84.dp)
+                .align(if (shutterOnLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(
+                    start = if (shutterOnLeftEdge) 84.dp else 0.dp,
+                    end = if (shutterOnLeftEdge) 0.dp else 84.dp
+                )
         )
 
         // TRANSIENT ZOOM PILL (shown while pinching/dragging when Zoom ruler isn't already open)
@@ -955,7 +1332,11 @@ private fun LandscapeAppleGlassHud(
             exit = fadeOut(tween(240)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (activeRuler != null || showFilterStrip) 130.dp else 56.dp, end = 74.dp)
+                .padding(
+                    bottom = if (activeRuler != null || showFilterStrip) 130.dp else 56.dp,
+                    start = if (shutterOnLeftEdge) 74.dp else 0.dp,
+                    end = if (shutterOnLeftEdge) 0.dp else 74.dp
+                )
         ) {
             ZoomGlassPill(zoomRatio = hudState.currentZoomRatio)
         }
@@ -966,7 +1347,11 @@ private fun LandscapeAppleGlassHud(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(start = 74.dp, end = 88.dp, bottom = 52.dp)
+                    .padding(
+                        start = if (shutterOnLeftEdge) 88.dp else 74.dp,
+                        end = if (shutterOnLeftEdge) 74.dp else 88.dp,
+                        bottom = 52.dp
+                    )
             ) {
                 activeRuler?.let { tab ->
                     SteplessRulerControl(
@@ -998,7 +1383,7 @@ private fun LandscapeAppleGlassHud(
             }
         }
 
-        // BOTTOM FLOATING TELEMETRY PILLS (clear of right rail!)
+        // BOTTOM FLOATING TELEMETRY PILLS (clear of shutter rail on whichever edge holds USB-C bottom!)
         BottomLeftTelemetryPill(
             histogram = histogram,
             histogramEnabled = settings.histogramEnabled,
@@ -1007,7 +1392,10 @@ private fun LandscapeAppleGlassHud(
             compact = false,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, bottom = 12.dp)
+                .padding(
+                    start = if (shutterOnLeftEdge) 88.dp else 14.dp,
+                    bottom = 12.dp
+                )
         )
 
         BottomRightAudioPill(
@@ -1016,7 +1404,10 @@ private fun LandscapeAppleGlassHud(
             compact = false,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 88.dp, bottom = 12.dp)
+                .padding(
+                    end = if (shutterOnLeftEdge) 14.dp else 88.dp,
+                    bottom = 12.dp
+                )
         )
     }
 }

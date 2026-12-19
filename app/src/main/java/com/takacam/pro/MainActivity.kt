@@ -3,7 +3,6 @@ package com.takacam.pro
 import android.Manifest
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
@@ -32,11 +31,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.takacam.pro.audio.AudioLevelMonitor
+import com.takacam.pro.camera.OrientationPolicy
 import com.takacam.pro.camera.ProCameraController
 import com.takacam.pro.data.DndController
 import com.takacam.pro.data.MediaRepository
 import com.takacam.pro.data.SettingsRepository
-import com.takacam.pro.model.OrientationLock
 import com.takacam.pro.model.ProCameraSettings
 import com.takacam.pro.ui.PermissionGateScreen
 import com.takacam.pro.ui.TakaCamScreen
@@ -91,18 +90,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Lock orientation strictly during active recording; otherwise use FULL_SENSOR for AUTO
-                // so physical rotation ALWAYS works between Portrait <-> Landscape even when system Auto-Rotate is OFF!
+                // Lock orientation strictly during active recording; otherwise use SENSOR for AUTO
+                // so physical rotation works between Upright Portrait (0°) <-> Landscape (90°/270°)
+                // even when system Auto-Rotate is OFF, while strictly forbidding 180° upside-down!
                 LaunchedEffect(settings.orientationLock, hudState.isRecording, hudState.isRecordingStarting) {
-                    val desiredOrientation = if (hudState.isRecording || hudState.isRecordingStarting) {
-                        ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                    } else {
-                        when (settings.orientationLock) {
-                            OrientationLock.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                            OrientationLock.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            OrientationLock.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                        }
-                    }
+                    val desiredOrientation = OrientationPolicy.resolveRequestedOrientation(
+                        lock = settings.orientationLock,
+                        isRecordingOrStarting = hudState.isRecording || hudState.isRecordingStarting
+                    )
                     if (requestedOrientation != desiredOrientation) {
                         requestedOrientation = desiredOrientation
                     }
