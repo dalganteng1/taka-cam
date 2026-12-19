@@ -112,6 +112,11 @@ object CameraCapabilitiesProber {
             videoCaps.isStabilizationSupported
         }.getOrDefault(false)
 
+        val oisModes = c2Info.getCameraCharacteristic(
+            CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
+        ) ?: IntArray(0)
+        val supportsOis = oisModes.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+
         val zoomState = cameraInfo.zoomState.value
         val minZoom = (zoomState?.minZoomRatio ?: 1.0f).coerceAtLeast(0.5f)
         val maxZoom = (zoomState?.maxZoomRatio ?: 4.0f).coerceAtLeast(minZoom)
@@ -171,6 +176,7 @@ object CameraCapabilitiesProber {
             maxZoomRatio = maxZoom,
             hasUltraWide = hasUltraWide,
             supportsVideoStabilization = supportsStabilization,
+            supportsOpticalStabilization = supportsOis,
             ispColorCapabilities = ispColorCaps
         )
     }

@@ -143,7 +143,7 @@ data class ProCameraSettings(
     val resolution: VideoResolution = VideoResolution.FHD_1080P,
     val targetFps: TargetFps = TargetFps.FPS_30,
     val bitrate: VideoBitrate = VideoBitrate.MBPS_20,
-    val stabilizationEnabled: Boolean = true,
+    val stabilizationEnabled: Boolean = false,
     val mirrorFrontPreview: Boolean = true,
     val frameGuideMode: FrameGuideMode = FrameGuideMode.OFF,
     val guideMaskOpacity: Float = 0.28f,
@@ -156,9 +156,7 @@ data class ProCameraSettings(
     val orientationLock: OrientationLock = OrientationLock.AUTO,
     val defaultLens: LensFacingChoice = LensFacingChoice.REAR,
     val colorProfile: ColorProfile = ColorProfile.STD,
-    val autoBlockNotifications: Boolean = true,
-    val autoCheckUpdates: Boolean = true,
-    val dismissedUpdateTag: String = ""
+    val autoBlockNotifications: Boolean = true
 )
 
 data class LensCapabilities(
@@ -181,6 +179,7 @@ data class LensCapabilities(
     val maxZoomRatio: Float = 4.0f,
     val hasUltraWide: Boolean = false,
     val supportsVideoStabilization: Boolean = true,
+    val supportsOpticalStabilization: Boolean = false,
     val ispColorCapabilities: IspColorCapabilities = IspColorCapabilities()
 )
 

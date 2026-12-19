@@ -58,9 +58,9 @@ class FrameTelemetryAnalyzer(
 
             val recordingNow = isRecording
             val minInterval = when {
-                recordingNow && !needPeaking && !needZebra -> RECORDING_HISTOGRAM_INTERVAL_MS
+                !needPeaking && !needZebra -> HISTOGRAM_ONLY_INTERVAL_MS
                 recordingNow -> RECORDING_OVERLAY_INTERVAL_MS
-                else -> MIN_INTERVAL_MS
+                else -> OVERLAY_INTERVAL_MS
             }
 
             val now = SystemClock.elapsedRealtime()
@@ -78,11 +78,9 @@ class FrameTelemetryAnalyzer(
             val rowStride = yPlane.rowStride
             val pixelStride = yPlane.pixelStride
 
-            // CRITICAL FOR MEDIATEK / ANDROID 16:
-            // During active recording with no peaking/zebra overlays enabled, skip full Y-plane copy
-            // and bitmap creation completely, sampling a lightweight ~6 Hz histogram directly so
-            // the video encoder receives 100% uninterrupted ISP sensor buffers.
-            if (recordingNow && !needPeaking && !needZebra) {
+            // Fast zero-copy strided 2x2 histogram path whenever peaking & zebra are OFF
+            // (both idle and recording) -> minimal CPU/GC overhead and zero ISP bottleneck!
+            if (!needPeaking && !needZebra) {
                 val bins = IntArray(64)
                 yBuffer.rewind()
                 val limit = yBuffer.limit()
@@ -326,9 +324,9 @@ class FrameTelemetryAnalyzer(
     }
 
     companion object {
-        private const val MIN_INTERVAL_MS = 55L
-        private const val RECORDING_HISTOGRAM_INTERVAL_MS = 165L // ~6 Hz lightweight histogram while recording
-        private const val RECORDING_OVERLAY_INTERVAL_MS = 120L // ~8 Hz if peaking/zebra explicitly ON while recording
+        private const val OVERLAY_INTERVAL_MS = 80L // ~12 Hz when peaking/zebra active
+        private const val HISTOGRAM_ONLY_INTERVAL_MS = 165L // ~6 Hz lightweight histogram
+        private const val RECORDING_OVERLAY_INTERVAL_MS = 135L // ~7 Hz if peaking/zebra explicitly ON while recording
         private const val PEAKING_GRADIENT_THRESHOLD = 145
     }
 }

@@ -34,22 +34,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -86,19 +84,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.takacam.pro.BuildConfig
 import com.takacam.pro.camera.ColorProfile
 import com.takacam.pro.camera.ColorTemperatureMath
 import com.takacam.pro.camera.OrientationPolicy
 import com.takacam.pro.camera.ProCameraController
 import com.takacam.pro.camera.ResolutionPolicy
 import com.takacam.pro.camera.ZoomMath
-import com.takacam.pro.data.AppUpdateInfo
 import com.takacam.pro.data.MediaRepository
 import com.takacam.pro.data.SettingsRepository
-import com.takacam.pro.data.UpdateCheckState
-import com.takacam.pro.data.UpdateChecker
-import com.takacam.pro.model.AudioMeterState
 import com.takacam.pro.model.CameraHudState
 import com.takacam.pro.model.FocusPeakingMode
 import com.takacam.pro.model.FrameGuideMode
@@ -146,8 +139,6 @@ fun TakaCamScreen(
     val scope = rememberCoroutineScope()
 
     val hudState by controller.hudState.collectAsState()
-    val telemetry by controller.telemetry.collectAsState()
-    val audioMeter by controller.audioLevelMonitor.meterState.collectAsState()
     val focusTapPoint by controller.focusTapPoint.collectAsState()
     val mediaRefreshTick by controller.mediaRefreshTick.collectAsState()
 
@@ -155,13 +146,7 @@ fun TakaCamScreen(
     var activeRuler by remember { mutableStateOf<ScrubDrawerTab?>(null) }
     var showFilterStrip by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var dndBannerDismissed by remember { mutableStateOf(false) }
     var mediaState by remember { mutableStateOf<MediaOverlayState>(MediaOverlayState.Closed) }
-
-    // GitHub Releases Update Notifier state
-    var updateCheckState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var autoUpdateCheckedOnce by remember { mutableStateOf(false) }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -169,25 +154,6 @@ fun TakaCamScreen(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-        }
-    }
-
-    fun triggerManualUpdateCheck() {
-        scope.launch {
-            updateCheckState = UpdateCheckState.Checking
-            updateCheckState = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
-        }
-    }
-
-    LaunchedEffect(settings.autoCheckUpdates) {
-        if (settings.autoCheckUpdates && !autoUpdateCheckedOnce) {
-            autoUpdateCheckedOnce = true
-            delay(1500L)
-            val result = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
-            // Keep silent on startup if offline; only surface UpToDate or UpdateAvailable
-            if (result is UpdateCheckState.UpdateAvailable || result is UpdateCheckState.UpToDate) {
-                updateCheckState = result
-            }
         }
     }
 
@@ -209,22 +175,18 @@ fun TakaCamScreen(
 
     val isMediaOverlayOpen = mediaState != MediaOverlayState.Closed
 
-    // PERFORMANCE (SurfaceView) is default for zero-glitch hardware rotation and native front mirroring.
-    // Only fall back to COMPATIBLE (TextureView) if user explicitly turns OFF Mirror Front Preview on Front lens.
     val needsUnmirroredFrontPreview =
         activeLens == LensFacingChoice.FRONT && !settings.mirrorFrontPreview
 
-    val previewView = remember(needsUnmirroredFrontPreview) {
+    // COMPATIBLE (TextureView) guarantees exact 1:1 GPU aspect-ratio scaling inside Compose AndroidView
+    // on Android 16 / HyperOS (zero vertical stretch in Portrait and zero SurfaceView hole-punch artifacts).
+    val previewView = remember {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            implementationMode = if (needsUnmirroredFrontPreview) {
-                PreviewView.ImplementationMode.COMPATIBLE
-            } else {
-                PreviewView.ImplementationMode.PERFORMANCE
-            }
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -235,8 +197,7 @@ fun TakaCamScreen(
         settings.resolution,
         settings.targetFps,
         settings.bitrate,
-        settings.stabilizationEnabled,
-        needsUnmirroredFrontPreview
+        settings.stabilizationEnabled
     ) {
         if (!hudState.isRecording && !hudState.isRecordingStarting) {
             controller.bindCamera(
@@ -430,9 +391,9 @@ fun TakaCamScreen(
         // 1b. Overlays & Unified Multi-Touch Gesture Surface (above PreviewView, below HUD controls)
         Box(modifier = Modifier.fillMaxSize()) {
 
-            // 2. Focus Peaking & Zebra Overlays
-            TelemetryBitmapOverlays(
-                telemetry = telemetry,
+            // 2. Focus Peaking & Zebra Overlays (isolated collector -> zero root recomposition!)
+            LiveTelemetryBitmapOverlays(
+                controller = controller,
                 mirrorHorizontal = overlayMirrorHorizontal
             )
 
@@ -534,8 +495,6 @@ fun TakaCamScreen(
                     shutterOnLeftEdge = shutterOnLeftEdge,
                     hudState = hudState,
                     settings = settings,
-                    histogram = telemetry.histogram,
-                    audioMeter = audioMeter,
                     isDndActive = isDndActive,
                     batteryPercent = batteryPercent,
                     freeStorageGb = freeStorageGb,
@@ -626,8 +585,6 @@ fun TakaCamScreen(
                 PortraitAppleGlassHud(
                     hudState = hudState,
                     settings = settings,
-                    histogram = telemetry.histogram,
-                    audioMeter = audioMeter,
                     isDndActive = isDndActive,
                     batteryPercent = batteryPercent,
                     freeStorageGb = freeStorageGb,
@@ -717,22 +674,14 @@ fun TakaCamScreen(
             }
         }
 
-        // 8. Transient Floating Glass Status Toast, Update Notifier Pill, OR First-Run DND Access Pill
+        // 8. Transient Floating Glass Status Toast (clean unobtrusive notification only)
         val activeNotice = hudState.statusNotice
-        val availableUpdate = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.info
-        val showUpdatePill = availableUpdate != null &&
-            availableUpdate.tagName != settings.dismissedUpdateTag &&
-            !showUpdateDialog &&
-            !isMediaOverlayOpen &&
-            !showSettings &&
-            !hudState.isRecording &&
-            !hudState.isRecordingStarting
-
         if (activeNotice != null && !isMediaOverlayOpen) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (isLandscape) 56.dp else 138.dp)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = if (isLandscape) 56.dp else 132.dp)
                     .appleGlass(shape = CircleShape, fillColor = Color(0x70121216))
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
@@ -744,35 +693,6 @@ fun TakaCamScreen(
                     )
                 )
             }
-        } else if (showUpdatePill) {
-            val updateInfo = availableUpdate!!
-            UpdateAvailablePill(
-                info = updateInfo,
-                onOpenDetails = { showUpdateDialog = true },
-                onDownload = { openExternalUrl(updateInfo.downloadUrl) },
-                onDismiss = {
-                    scope.launch { settingsRepository.setDismissedUpdateTag(updateInfo.tagName) }
-                },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isLandscape) 56.dp else 138.dp)
-            )
-        } else if (
-            settings.autoBlockNotifications &&
-            !hasDndPolicyAccess &&
-            !dndBannerDismissed &&
-            !isMediaOverlayOpen &&
-            !showSettings &&
-            !hudState.isRecording &&
-            !hudState.isRecordingStarting
-        ) {
-            DndPermissionPromptPill(
-                onAllow = onOpenDndSettings,
-                onDismiss = { dndBannerDismissed = true },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isLandscape) 56.dp else 138.dp)
-            )
         }
 
         // 9. Apple Glass Pro Settings Modal
@@ -816,33 +736,10 @@ fun TakaCamScreen(
                     scope.launch { settingsRepository.setAutoBlockNotifications(enabled) }
                 },
                 onOpenDndSettings = onOpenDndSettings,
-                updateCheckState = updateCheckState,
-                onSetAutoCheckUpdates = { enabled ->
-                    scope.launch { settingsRepository.setAutoCheckUpdates(enabled) }
+                onOpenReleasesPage = {
+                    openExternalUrl("https://github.com/dalganteng1/taka-cam/releases/latest")
                 },
-                onCheckUpdateNow = { triggerManualUpdateCheck() },
-                onDownloadUpdate = { info -> openExternalUrl(info.downloadUrl) },
                 onDismiss = { showSettings = false }
-            )
-        }
-
-        // 9b. Apple Glass Update Available Detail Modal
-        if (showUpdateDialog && availableUpdate != null && !isMediaOverlayOpen) {
-            UpdateAvailableModal(
-                info = availableUpdate,
-                onDownloadApk = {
-                    showUpdateDialog = false
-                    openExternalUrl(availableUpdate.downloadUrl)
-                },
-                onOpenReleasePage = {
-                    showUpdateDialog = false
-                    openExternalUrl(availableUpdate.releasePageUrl)
-                },
-                onDismissForVersion = {
-                    showUpdateDialog = false
-                    scope.launch { settingsRepository.setDismissedUpdateTag(availableUpdate.tagName) }
-                },
-                onClose = { showUpdateDialog = false }
             )
         }
 
@@ -881,309 +778,34 @@ fun TakaCamScreen(
 }
 
 @Composable
+private fun LiveTelemetryBitmapOverlays(
+    controller: ProCameraController,
+    mirrorHorizontal: Boolean
+) {
+    val telemetry by controller.telemetry.collectAsState()
+    if (telemetry.peakingBitmap != null || telemetry.zebraBitmap != null) {
+        TelemetryBitmapOverlays(
+            telemetry = telemetry,
+            mirrorHorizontal = mirrorHorizontal
+        )
+    }
+}
+
+@Composable
 private fun RootCameraPreviewSurface(
     previewView: PreviewView,
     mirrorHorizontal: Boolean
 ) {
-    key(mirrorHorizontal) {
-        AndroidView(
-            factory = { previewView },
-            modifier = if (mirrorHorizontal) {
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { scaleX = -1f }
-            } else {
-                Modifier.fillMaxSize()
-            }
-        )
-    }
-}
-
-@Composable
-private fun UpdateAvailablePill(
-    info: AppUpdateInfo,
-    onOpenDetails: () -> Unit,
-    onDownload: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .appleGlass(shape = CircleShape, fillColor = Color(0x88121216), borderBrush = YellowGlassBorderBrush)
-            .clickable(onClick = onOpenDetails)
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Default.SystemUpdate,
-            contentDescription = null,
-            tint = CinemaColors.AppleYellow,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = "Update ${info.tagName} tersedia",
-            style = CinemaType.MicroBadge.copy(
-                fontSize = 10.5.sp,
-                color = Color.White.copy(alpha = 0.96f)
-            )
-        )
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(CinemaColors.AppleYellowDim)
-                .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.85f), CircleShape)
-                .clickable(onClick = onDownload)
-                .padding(horizontal = 10.dp, vertical = 3.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Download",
-                style = CinemaType.MicroBadge.copy(
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CinemaColors.AppleYellow
-                )
-            )
+    AndroidView(
+        factory = { previewView },
+        modifier = if (mirrorHorizontal) {
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { scaleX = -1f }
+        } else {
+            Modifier.fillMaxSize()
         }
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Tutup",
-                tint = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.size(13.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun UpdateAvailableModal(
-    info: AppUpdateInfo,
-    onDownloadApk: () -> Unit,
-    onOpenReleasePage: () -> Unit,
-    onDismissForVersion: () -> Unit,
-    onClose: () -> Unit
-) {
-    val cardShape = RoundedCornerShape(24.dp)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CinemaColors.ModalBackdrop)
-            .clickable(onClick = onClose)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 380.dp)
-                .fillMaxWidth()
-                .appleGlass(
-                    shape = cardShape,
-                    fillColor = CinemaColors.ModalSurface,
-                    borderBrush = YellowGlassBorderBrush
-                )
-                .clickable(enabled = false, onClick = {})
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SystemUpdate,
-                        contentDescription = null,
-                        tint = CinemaColors.AppleYellow,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Update Tersedia",
-                        style = CinemaType.HudValue.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CinemaColors.AppleYellow
-                        )
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .appleGlass(shape = CircleShape)
-                        .clickable(onClick = onClose),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Tutup",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = "Taka Cam v${BuildConfig.VERSION_NAME} → ${info.tagName}",
-                style = CinemaType.HudValue.copy(
-                    fontSize = 13.sp,
-                    color = Color.White
-                )
-            )
-
-            if (info.releaseNotes.isNotBlank()) {
-                Text(
-                    text = info.releaseNotes,
-                    style = CinemaType.HudSubValue.copy(
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                )
-            } else {
-                Text(
-                    text = "Versi terbaru Taka Cam sudah dirilis di GitHub. Download APK untuk mendapatkan fitur & perbaikan terbaru.",
-                    style = CinemaType.HudSubValue.copy(
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .background(CinemaColors.AppleYellowDim)
-                        .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.88f), CircleShape)
-                        .clickable(onClick = onDownloadApk)
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Download APK",
-                        style = CinemaType.MicroBadge.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CinemaColors.AppleYellow
-                        )
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(CinemaColors.PanelElevated.copy(alpha = 0.72f))
-                        .border(0.75.dp, CinemaColors.Hairline, CircleShape)
-                        .clickable(onClick = onOpenReleasePage)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "GitHub",
-                        style = CinemaType.MicroBadge.copy(
-                            fontSize = 11.sp,
-                            color = Color.White
-                        )
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CircleShape)
-                    .clickable(onClick = onDismissForVersion)
-                    .padding(vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Nanti saja (sembunyikan untuk ${info.tagName})",
-                    style = CinemaType.HudSubValue.copy(
-                        fontSize = 10.5.sp,
-                        color = CinemaColors.TextMuted
-                    )
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DndPermissionPromptPill(
-    onAllow: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .appleGlass(shape = CircleShape, fillColor = Color(0x78121216))
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Default.NotificationsOff,
-            contentDescription = null,
-            tint = CinemaColors.AppleYellow,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = "Blokir Notif saat rekam",
-            style = CinemaType.MicroBadge.copy(
-                fontSize = 10.5.sp,
-                color = Color.White.copy(alpha = 0.94f)
-            )
-        )
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(CinemaColors.AppleYellowDim)
-                .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.8f), CircleShape)
-                .clickable(onClick = onAllow)
-                .padding(horizontal = 9.dp, vertical = 3.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Izinkan",
-                style = CinemaType.MicroBadge.copy(
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CinemaColors.AppleYellow
-                )
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Tutup",
-                tint = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.size(13.dp)
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -1191,8 +813,6 @@ private fun LandscapeAppleGlassHud(
     shutterOnLeftEdge: Boolean,
     hudState: CameraHudState,
     settings: ProCameraSettings,
-    histogram: FloatArray,
-    audioMeter: AudioMeterState,
     isDndActive: Boolean,
     batteryPercent: Int,
     freeStorageGb: Float,
@@ -1219,15 +839,19 @@ private fun LandscapeAppleGlassHud(
     val zoomMin = hudState.capabilities.minZoomRatio.coerceAtLeast(0.5f)
     val zoomMax = ZoomMath.effectiveMaxZoom(zoomMin, hudState.capabilities.maxZoomRatio)
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // TOP FLOATING TRANSLUCENT CAPSULES (Clear 88.dp shutter rail margin on whichever edge holds USB-C bottom!)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.displayCutout)
+    ) {
+        // TOP FLOATING TRANSLUCENT CAPSULES (Clear 84.dp shutter rail margin on whichever edge holds USB-C bottom!)
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .padding(
-                    start = if (shutterOnLeftEdge) 88.dp else 14.dp,
-                    end = if (shutterOnLeftEdge) 14.dp else 88.dp,
+                    start = if (shutterOnLeftEdge) 84.dp else 14.dp,
+                    end = if (shutterOnLeftEdge) 14.dp else 84.dp,
                     top = 12.dp
                 ),
             verticalAlignment = Alignment.CenterVertically,
@@ -1281,11 +905,11 @@ private fun LandscapeAppleGlassHud(
             modifier = Modifier
                 .align(if (shutterOnLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
                 .padding(
-                    start = if (shutterOnLeftEdge) 14.dp else 0.dp,
-                    end = if (shutterOnLeftEdge) 0.dp else 14.dp
+                    start = if (shutterOnLeftEdge) 12.dp else 0.dp,
+                    end = if (shutterOnLeftEdge) 0.dp else 12.dp
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             FilterGlassButton(
                 activeProfile = settings.colorProfile,
@@ -1348,8 +972,8 @@ private fun LandscapeAppleGlassHud(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(
-                        start = if (shutterOnLeftEdge) 88.dp else 74.dp,
-                        end = if (shutterOnLeftEdge) 74.dp else 88.dp,
+                        start = if (shutterOnLeftEdge) 86.dp else 72.dp,
+                        end = if (shutterOnLeftEdge) 72.dp else 86.dp,
                         bottom = 52.dp
                     )
             ) {
@@ -1383,29 +1007,30 @@ private fun LandscapeAppleGlassHud(
             }
         }
 
-        // BOTTOM FLOATING TELEMETRY PILLS (clear of shutter rail on whichever edge holds USB-C bottom!)
-        BottomLeftTelemetryPill(
-            histogram = histogram,
+        // BOTTOM FLOATING TELEMETRY PILLS (isolated state collectors + balanced 84.dp shutter clearance)
+        LiveBottomLeftTelemetryPill(
+            controller = controller,
             histogramEnabled = settings.histogramEnabled,
+            isThreeUseCaseMode = hudState.isThreeUseCaseMode,
             batteryPercent = batteryPercent,
             freeStorageGb = freeStorageGb,
             compact = false,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = if (shutterOnLeftEdge) 88.dp else 14.dp,
+                    start = if (shutterOnLeftEdge) 84.dp else 14.dp,
                     bottom = 12.dp
                 )
         )
 
-        BottomRightAudioPill(
-            audioMeter = audioMeter,
+        LiveBottomRightAudioPill(
+            controller = controller,
             audioWarning = hudState.audioWarning,
             compact = false,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(
-                    end = if (shutterOnLeftEdge) 14.dp else 88.dp,
+                    end = if (shutterOnLeftEdge) 14.dp else 84.dp,
                     bottom = 12.dp
                 )
         )
@@ -1416,8 +1041,6 @@ private fun LandscapeAppleGlassHud(
 private fun PortraitAppleGlassHud(
     hudState: CameraHudState,
     settings: ProCameraSettings,
-    histogram: FloatArray,
-    audioMeter: AudioMeterState,
     isDndActive: Boolean,
     batteryPercent: Int,
     freeStorageGb: Float,
@@ -1444,13 +1067,17 @@ private fun PortraitAppleGlassHud(
     val zoomMin = hudState.capabilities.minZoomRatio.coerceAtLeast(0.5f)
     val zoomMax = ZoomMath.effectiveMaxZoom(zoomMin, hudState.capabilities.maxZoomRatio)
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // TOP FLOATING CAPSULES (Format + Timecode, Manual Controls Pill, and Horizontal Tool Capsule)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.displayCutout)
+    ) {
+        // TOP FLOATING CAPSULES (Clears punch-hole cutout & camera dot cleanly!)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1492,14 +1119,14 @@ private fun PortraitAppleGlassHud(
             )
         }
 
-        // BOTTOM FLOATING DECK (Zoom pill + Transparent Ruler/Filter Strip + Telemetry Pills + Zoom Badge + 5 Apple Controls)
+        // BOTTOM FLOATING DECK (Mathematically symmetric bottom controls + isolated telemetry collectors)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(start = 14.dp, end = 14.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             AnimatedVisibility(
                 visible = showZoomPill && activeRuler != ScrubDrawerTab.ZOOM,
@@ -1537,27 +1164,28 @@ private fun PortraitAppleGlassHud(
                 )
             }
 
-            // Bottom Floating Telemetry Pills
+            // Bottom Floating Telemetry Pills (matched height, isolated collectors)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                BottomLeftTelemetryPill(
-                    histogram = histogram,
+                LiveBottomLeftTelemetryPill(
+                    controller = controller,
                     histogramEnabled = settings.histogramEnabled,
+                    isThreeUseCaseMode = hudState.isThreeUseCaseMode,
                     batteryPercent = batteryPercent,
                     freeStorageGb = freeStorageGb,
                     compact = true
                 )
-                BottomRightAudioPill(
-                    audioMeter = audioMeter,
+                LiveBottomRightAudioPill(
+                    controller = controller,
                     audioWarning = hudState.audioWarning,
                     compact = true
                 )
             }
 
-            // Iconic Apple Camera Floating Zoom Badge (centered cleanly above bottom REC control row)
+            // Iconic Apple Camera Floating Zoom Badge (dead-center above REC)
             ZoomGlassBadge(
                 zoomRatio = hudState.currentZoomRatio,
                 minZoom = zoomMin,
@@ -1568,33 +1196,46 @@ private fun PortraitAppleGlassHud(
                 onDirectZoomRatio = onDirectZoomRatio
             )
 
-            // 5 Perfectly Spaced Floating Apple Elements
+            // Perfectly Symmetric 5-Button Control Row: REC mathematically dead-center!
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                LatestClipThumbnailButton(
-                    thumb = latestClipThumb,
-                    enabled = !hudState.isRecording,
-                    onClick = onOpenGallery
-                )
-                FlipCameraGlassButton(
-                    enabled = !hudState.isRecording,
-                    onClick = onFlipLens
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    LatestClipThumbnailButton(
+                        thumb = latestClipThumb,
+                        enabled = !hudState.isRecording,
+                        onClick = onOpenGallery
+                    )
+                    FlipCameraGlassButton(
+                        enabled = !hudState.isRecording,
+                        onClick = onFlipLens
+                    )
+                }
+
                 AppleTransparentShutterButton(
                     isRecording = hudState.isRecording,
                     onClick = onRecordToggle
                 )
-                FilterGlassButton(
-                    activeProfile = settings.colorProfile,
-                    isOpen = showFilterStrip,
-                    onClick = onToggleFilterStrip
-                )
-                SettingsGlassButton(onClick = onOpenSettings)
+
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    FilterGlassButton(
+                        activeProfile = settings.colorProfile,
+                        isOpen = showFilterStrip,
+                        onClick = onToggleFilterStrip
+                    )
+                    SettingsGlassButton(onClick = onOpenSettings)
+                }
             }
         }
     }

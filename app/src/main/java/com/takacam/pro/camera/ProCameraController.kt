@@ -205,7 +205,8 @@ class ProCameraController(
 
     /**
      * Live targetRotation sync on Display rotation (Upright Portrait <-> Landscape-Left <-> Landscape-Right).
-     * Never adopts ROTATION_180 (upside-down) and never mutates targetRotation while actively recording.
+     * Never mutates Preview's targetRotation (PreviewView owns its own 1:1 display matrix) and
+     * never mutates targetRotation while actively recording.
      */
     fun updateTargetRotation(rotation: Int) {
         val safeRotation = OrientationPolicy.sanitizeTargetRotation(
@@ -214,7 +215,6 @@ class ProCameraController(
         ) ?: return
         if (isRecordingOrStarting()) return
         currentTargetRotation = safeRotation
-        previewUseCase?.targetRotation = safeRotation
         videoCapture?.targetRotation = safeRotation
         imageAnalysisUseCase?.targetRotation = safeRotation
     }
@@ -306,12 +306,11 @@ class ProCameraController(
             val allowEmergencyFallback = tier == BindTier.TIER_5_EMERGENCY_FALLBACK
 
             return runCatching {
+                // Never enable Preview EIS stabilization: MediaTek software EIS lookahead buffers
+                // 6-10 frames (~250-350ms lag!). Keep Preview raw & 0ms-latency; hardware OIS is
+                // applied via Camera2 LENS_OPTICAL_STABILIZATION_MODE_ON with 0ms delay.
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(previewResolutionSelector)
-                    .setTargetRotation(initialRotation)
-                if (wantStab) {
-                    previewBuilder.setPreviewStabilizationEnabled(true)
-                }
                 val previewExtender = Camera2Interop.Extender(previewBuilder)
                     .setSessionCaptureCallback(captureMetadataCallback)
                 if (applyCustomFpsAndBitrate) {
@@ -535,18 +534,29 @@ class ProCameraController(
             result: TotalCaptureResult
         ) {
             val now = SystemClock.elapsedRealtime()
-            if (now - lastCaptureMetaEmitMs < 66L) return
+            if (now - lastCaptureMetaEmitMs < 220L) return
             lastCaptureMetaEmitMs = now
 
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
             val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val afState = result.get(CaptureResult.CONTROL_AF_STATE)
 
+            val prev = _hudState.value
+            val nextIso = iso ?: prev.liveIso
+            val nextShutter = exposureNs ?: prev.liveShutterNs
+            val nextAf = afState ?: prev.liveAfState
+            if (nextIso == prev.liveIso &&
+                nextShutter == prev.liveShutterNs &&
+                nextAf == prev.liveAfState
+            ) {
+                return
+            }
+
             _hudState.update { current ->
                 current.copy(
-                    liveIso = iso ?: current.liveIso,
-                    liveShutterNs = exposureNs ?: current.liveShutterNs,
-                    liveAfState = afState ?: current.liveAfState
+                    liveIso = nextIso,
+                    liveShutterNs = nextShutter,
+                    liveAfState = nextAf
                 )
             }
         }
@@ -652,6 +662,20 @@ class ProCameraController(
                 CaptureRequest.CONTROL_AF_MODE,
                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
             )
+        }
+
+        // Hardware OIS (0ms latency) when EIS is OFF and lens supports optical stabilization
+        if (!currentSettings.stabilizationEnabled) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
+            if (caps.supportsOpticalStabilization) {
+                builder.setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                )
+            }
         }
 
         // Hardware ISP Color / T-LOG Profile (applied natively to Preview + VideoCapture)

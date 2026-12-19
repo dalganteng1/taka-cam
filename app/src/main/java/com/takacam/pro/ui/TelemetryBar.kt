@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,11 +30,60 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takacam.pro.audio.AudioLevelMonitor
+import com.takacam.pro.camera.ProCameraController
 import com.takacam.pro.model.AudioMeterState
 import com.takacam.pro.ui.theme.CinemaColors
 import com.takacam.pro.ui.theme.CinemaType
 import com.takacam.pro.ui.theme.appleGlass
 import kotlin.math.roundToInt
+
+/**
+ * Isolated leaf collector for Live Histogram + Battery/Storage telemetry.
+ * Prevents 6 Hz histogram updates from recomposing the parent HUD tree.
+ */
+@Composable
+fun LiveBottomLeftTelemetryPill(
+    controller: ProCameraController,
+    histogramEnabled: Boolean,
+    isThreeUseCaseMode: Boolean,
+    batteryPercent: Int,
+    freeStorageGb: Float,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val telemetry by controller.telemetry.collectAsState()
+    val hasHistogramData = isThreeUseCaseMode &&
+        histogramEnabled &&
+        telemetry.timestampMs > 0L
+    BottomLeftTelemetryPill(
+        histogram = telemetry.histogram,
+        histogramEnabled = hasHistogramData,
+        batteryPercent = batteryPercent,
+        freeStorageGb = freeStorageGb,
+        compact = compact,
+        modifier = modifier
+    )
+}
+
+/**
+ * Isolated leaf collector for Live Stereo Audio VU Meter.
+ * Prevents 15 Hz VU updates from recomposing the parent HUD tree.
+ */
+@Composable
+fun LiveBottomRightAudioPill(
+    controller: ProCameraController,
+    audioWarning: String? = null,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val audioMeter by controller.audioLevelMonitor.meterState.collectAsState()
+    BottomRightAudioPill(
+        audioMeter = audioMeter,
+        audioWarning = audioWarning,
+        compact = compact,
+        modifier = modifier
+    )
+}
 
 /**
  * Bottom-Left Floating Apple Glass Telemetry Pill:
@@ -56,8 +107,9 @@ fun BottomLeftTelemetryPill(
 
     Row(
         modifier = modifier
+            .height(32.dp)
             .appleGlass(shape = CircleShape)
-            .padding(horizontal = if (compact) 9.dp else 11.dp, vertical = 6.dp),
+            .padding(horizontal = if (compact) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)
     ) {
@@ -116,11 +168,12 @@ fun BottomRightAudioPill(
 
     Row(
         modifier = modifier
+            .height(32.dp)
             .appleGlass(
                 shape = CircleShape,
                 fillColor = if (warning != null) CinemaColors.AppleRedPill else CinemaColors.GlassFill
             )
-            .padding(horizontal = if (compact) 9.dp else 11.dp, vertical = 6.dp),
+            .padding(horizontal = if (compact) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {

@@ -305,6 +305,7 @@ class AudioLevelMonitor(
             var shouldFallbackToNext = false
             var hasSeenNonZeroPcm = false
             var zeroStartMs = SystemClock.elapsedRealtime()
+            var lastPublishMs = 0L
 
             try {
                 if (recordingActive.get() || !isActive) {
@@ -382,7 +383,8 @@ class AudioLevelMonitor(
                         break
                     }
 
-                    if (!recordingActive.get()) {
+                    if (!recordingActive.get() && (nowMs - lastPublishMs >= UI_PUBLISH_INTERVAL_MS)) {
+                        lastPublishMs = nowMs
                         publishSmoothed(
                             rawLeftDb = leftDb,
                             rawRightDb = rightDb,
@@ -554,5 +556,6 @@ class AudioLevelMonitor(
         private const val SAMPLE_RATE_PRIMARY = 48000
         private const val SAMPLE_RATE_FALLBACK = 44100
         private const val ZERO_SIGNAL_FALLBACK_MS = 600L
+        private const val UI_PUBLISH_INTERVAL_MS = 65L
     }
 }

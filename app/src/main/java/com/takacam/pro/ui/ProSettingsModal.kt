@@ -46,8 +46,6 @@ import com.takacam.pro.BuildConfig
 import com.takacam.pro.camera.ColorProfile
 import com.takacam.pro.camera.ColorTemperatureMath
 import com.takacam.pro.camera.ResolutionPolicy
-import com.takacam.pro.data.AppUpdateInfo
-import com.takacam.pro.data.UpdateCheckState
 import com.takacam.pro.model.AudioSourceOption
 import com.takacam.pro.model.CameraHudState
 import com.takacam.pro.model.FocusPeakingMode
@@ -98,14 +96,10 @@ fun ProSettingsModal(
     isDndActive: Boolean,
     onSetAutoBlockNotifications: (Boolean) -> Unit,
     onOpenDndSettings: () -> Unit,
-    updateCheckState: UpdateCheckState,
-    onSetAutoCheckUpdates: (Boolean) -> Unit,
-    onCheckUpdateNow: () -> Unit,
-    onDownloadUpdate: (AppUpdateInfo) -> Unit,
+    onOpenReleasesPage: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(SettingsTab.RECORD) }
-    val hasUpdateBadge = updateCheckState is UpdateCheckState.UpdateAvailable
     val modalShape = RoundedCornerShape(24.dp)
 
     Box(
@@ -191,11 +185,7 @@ fun ProSettingsModal(
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text(
-                                    text = if (tab == SettingsTab.HARDWARE && hasUpdateBadge) {
-                                        "${tab.title} •"
-                                    } else {
-                                        tab.title
-                                    },
+                                    text = tab.title,
                                     style = CinemaType.HudValue.copy(
                                         fontSize = 12.5.sp,
                                         color = if (selected) CinemaColors.AppleYellow else CinemaColors.TextSecondary
@@ -236,10 +226,7 @@ fun ProSettingsModal(
                         isDndActive = isDndActive,
                         onSetAutoBlockNotifications = onSetAutoBlockNotifications,
                         onOpenDndSettings = onOpenDndSettings,
-                        updateCheckState = updateCheckState,
-                        onSetAutoCheckUpdates = onSetAutoCheckUpdates,
-                        onCheckUpdateNow = onCheckUpdateNow,
-                        onDownloadUpdate = onDownloadUpdate,
+                        onOpenReleasesPage = onOpenReleasesPage,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -271,7 +258,7 @@ fun ProSettingsModal(
                                     SettingsTab.RECORD -> "Record"
                                     SettingsTab.MONITOR -> "Monitor"
                                     SettingsTab.AUDIO -> "Audio"
-                                    SettingsTab.HARDWARE -> if (hasUpdateBadge) "Info •" else "Hardware"
+                                    SettingsTab.HARDWARE -> "Hardware"
                                 },
                                 style = CinemaType.MicroBadge.copy(
                                     color = if (selected) CinemaColors.AppleYellow else CinemaColors.TextSecondary
@@ -306,10 +293,7 @@ fun ProSettingsModal(
                     isDndActive = isDndActive,
                     onSetAutoBlockNotifications = onSetAutoBlockNotifications,
                     onOpenDndSettings = onOpenDndSettings,
-                    updateCheckState = updateCheckState,
-                    onSetAutoCheckUpdates = onSetAutoCheckUpdates,
-                    onCheckUpdateNow = onCheckUpdateNow,
-                    onDownloadUpdate = onDownloadUpdate,
+                    onOpenReleasesPage = onOpenReleasesPage,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -344,10 +328,7 @@ private fun SettingsTabContent(
     isDndActive: Boolean,
     onSetAutoBlockNotifications: (Boolean) -> Unit,
     onOpenDndSettings: () -> Unit,
-    updateCheckState: UpdateCheckState,
-    onSetAutoCheckUpdates: (Boolean) -> Unit,
-    onCheckUpdateNow: () -> Unit,
-    onDownloadUpdate: (AppUpdateInfo) -> Unit,
+    onOpenReleasesPage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val caps = hudState.capabilities
@@ -438,8 +419,8 @@ private fun SettingsTabContent(
                 )
 
                 SettingToggleRow(
-                    title = "OIS / EIS Video Stabilization",
-                    subtitle = "Hardware stabilization on both Preview & VideoCapture",
+                    title = "Electronic Video Stabilization (EIS)",
+                    subtitle = "OFF recommended for 0ms instant preview (Hardware OIS stays active automatically)",
                     checked = settings.stabilizationEnabled,
                     onCheckedChange = onSetStabilization
                 )
@@ -581,13 +562,9 @@ private fun SettingsTabContent(
             }
 
             SettingsTab.HARDWARE -> {
-                SettingSectionTitle("APP UPDATE (GITHUB RELEASES)")
-                AppUpdateSettingsCard(
-                    autoCheckUpdates = settings.autoCheckUpdates,
-                    updateCheckState = updateCheckState,
-                    onToggleAutoCheck = onSetAutoCheckUpdates,
-                    onCheckNow = onCheckUpdateNow,
-                    onDownloadUpdate = onDownloadUpdate
+                SettingSectionTitle("APP UPDATE (OFFLINE SAFE)")
+                OfflineUpdateLinkCard(
+                    onOpenReleasesPage = onOpenReleasesPage
                 )
 
                 SettingSectionTitle("DEVICE & OS RUNTIME")
@@ -597,7 +574,7 @@ private fun SettingsTabContent(
                         "Device Model" to "${Build.MANUFACTURER} ${Build.MODEL}",
                         "Hardware / Board" to "${Build.HARDWARE} / ${Build.BOARD}",
                         "Android OS" to "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                        "Network Privacy" to "Offline Camera · Cek rilis GitHub saja (0 tracking)"
+                        "Network Privacy" to "100% Offline (ZERO INTERNET permission)"
                     )
                 )
 
@@ -630,11 +607,12 @@ private fun SettingsTabContent(
                         } else {
                             "HAL Default (Tier 4)"
                         },
-                        "Video Stabilization" to when {
-                            hudState.actualStabilizationActive -> "ACTIVE (OIS/EIS)"
+                        "Optical Stab (OIS)" to if (caps.supportsOpticalStabilization) "ACTIVE (0ms Lag)" else "UNSUPPORTED",
+                        "Electronic Stab (EIS)" to when {
+                            hudState.actualStabilizationActive -> "ACTIVE (Video EIS)"
                             settings.stabilizationEnabled && caps.supportsVideoStabilization -> "AUTO-DISABLED TO KEEP HD"
                             !caps.supportsVideoStabilization -> "UNSUPPORTED ON LENS"
-                            else -> "OFF"
+                            else -> "OFF (Low-Latency Mode)"
                         },
                         "Pipeline Mode" to if (hudState.isThreeUseCaseMode) "3-Stream (Preview + Video + Analysis)" else "2-Stream Video Priority"
                     )
@@ -867,131 +845,48 @@ private fun SettingSliderRow(
 }
 
 @Composable
-private fun AppUpdateSettingsCard(
-    autoCheckUpdates: Boolean,
-    updateCheckState: UpdateCheckState,
-    onToggleAutoCheck: (Boolean) -> Unit,
-    onCheckNow: () -> Unit,
-    onDownloadUpdate: (AppUpdateInfo) -> Unit
+private fun OfflineUpdateLinkCard(
+    onOpenReleasesPage: () -> Unit
 ) {
     val shape = RoundedCornerShape(16.dp)
-    val availableInfo = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.info
-    val isChecking = updateCheckState is UpdateCheckState.Checking
-
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(CinemaColors.PanelSurface.copy(alpha = 0.72f))
-            .border(
-                width = 0.75.dp,
-                color = if (availableInfo != null) CinemaColors.AppleYellow.copy(alpha = 0.75f) else CinemaColors.Hairline,
-                shape = shape
-            )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .border(0.75.dp, CinemaColors.Hairline, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = "Notifikasi Update Otomatis",
-                    style = CinemaType.HudValue.copy(fontSize = 12.5.sp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Cek rilis baru di GitHub saat buka aplikasi (tanpa tracking)",
-                    style = CinemaType.HudSubValue.copy(fontSize = 10.5.sp)
-                )
-            }
-            Switch(
-                checked = autoCheckUpdates,
-                onCheckedChange = onToggleAutoCheck,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = CinemaColors.AppleYellow,
-                    uncheckedThumbColor = Color.White.copy(alpha = 0.8f),
-                    uncheckedTrackColor = CinemaColors.PanelElevated
-                )
-            )
-        }
-
-        val statusLabel = when (updateCheckState) {
-            UpdateCheckState.Idle -> "Versi terpasang: v${BuildConfig.VERSION_NAME}"
-            UpdateCheckState.Checking -> "Memeriksa rilis terbaru di GitHub..."
-            is UpdateCheckState.UpToDate -> "Sudah versi terbaru (v${updateCheckState.currentVersion})"
-            is UpdateCheckState.UpdateAvailable -> "Update ${updateCheckState.info.tagName} tersedia untuk didownload!"
-            is UpdateCheckState.Error -> updateCheckState.message
-        }
-        val statusColor = when (updateCheckState) {
-            is UpdateCheckState.UpdateAvailable -> CinemaColors.AppleYellow
-            is UpdateCheckState.UpToDate -> CinemaColors.AppleGreen
-            else -> CinemaColors.TextSecondary
-        }
-
-        Text(
-            text = statusLabel,
-            style = CinemaType.HudSubValue.copy(
-                fontSize = 11.sp,
-                color = statusColor,
-                fontWeight = if (availableInfo != null) FontWeight.SemiBold else FontWeight.Normal
-            )
-        )
-
-        if (availableInfo != null && availableInfo.releaseNotes.isNotBlank()) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                text = availableInfo.releaseNotes,
-                style = CinemaType.HudSubValue.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-                maxLines = 4
+                text = "Taka Cam v${BuildConfig.VERSION_NAME}",
+                style = CinemaType.HudValue.copy(fontSize = 12.5.sp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "100% offline tanpa izin internet. Cek rilis terbaru langsung di browser.",
+                style = CinemaType.HudSubValue.copy(fontSize = 10.5.sp)
             )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(CinemaColors.AppleYellowDim)
+                .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.82f), CircleShape)
+                .clickable(onClick = onOpenReleasesPage)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(CinemaColors.PanelElevated.copy(alpha = 0.72f))
-                    .border(0.75.dp, CinemaColors.Hairline, CircleShape)
-                    .clickable(enabled = !isChecking, onClick = onCheckNow)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isChecking) "Mengecek..." else "Cek Update",
-                    style = CinemaType.MicroBadge.copy(
-                        fontSize = 10.sp,
-                        color = if (isChecking) CinemaColors.TextMuted else Color.White
-                    )
+            Text(
+                text = "Cek Update",
+                style = CinemaType.MicroBadge.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaColors.AppleYellow
                 )
-            }
-
-            if (availableInfo != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(CinemaColors.AppleYellowDim)
-                        .border(0.75.dp, CinemaColors.AppleYellow.copy(alpha = 0.85f), CircleShape)
-                        .clickable { onDownloadUpdate(availableInfo) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Download ${availableInfo.tagName}",
-                        style = CinemaType.MicroBadge.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CinemaColors.AppleYellow
-                        )
-                    )
-                }
-            }
+            )
         }
     }
 }
