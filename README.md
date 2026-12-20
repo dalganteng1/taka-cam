@@ -8,7 +8,7 @@
 
 ## Download Latest APK
 
-Grab the signed release APK directly from the **[Releases page](https://github.com/dalganteng1/taka-cam/releases/latest)**:
+Grab the signed release APK directly from the **[Releases page](https://github.com/rivaldovasco/taka-cam/releases/latest)**:
 
 - **Latest Version:** `v2.3.1` (`TakaCam-v2.3.1-release.apk`)
 - **Minimum Android:** Android 8.0+ (API 26), tested on Android 16 (HyperOS / Redmi Note 14 5G)

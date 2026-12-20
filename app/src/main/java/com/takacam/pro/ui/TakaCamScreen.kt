@@ -737,7 +737,7 @@ fun TakaCamScreen(
                 },
                 onOpenDndSettings = onOpenDndSettings,
                 onOpenReleasesPage = {
-                    openExternalUrl("https://github.com/dalganteng1/taka-cam/releases/latest")
+                    openExternalUrl("https://github.com/rivaldovasco/taka-cam/releases/latest")
                 },
                 onDismiss = { showSettings = false }
             )
